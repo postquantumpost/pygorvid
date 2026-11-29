@@ -27,7 +27,11 @@ class VidFile:
         except OSError as e:
             self._error = str(e)
             return False
-        fmt = detect_format(f.read(HEADER_SIZE))
+        try:
+            fmt = detect_format(f.read(HEADER_SIZE))
+        except BaseException:
+            f.close()
+            raise
         if fmt == "unknown":
             f.close()
             self._error = f"{name}: unrecognized video format"

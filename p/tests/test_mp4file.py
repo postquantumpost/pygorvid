@@ -64,6 +64,23 @@ def test_mp4file_rejects_other(tmp_path):
     assert m.errorinfo()[0] != ""
 
 
+def test_mp4file_closes_file_when_probe_fails(monkeypatch):
+    class TrackedFile(io.BytesIO):
+        pass
+
+    file = TrackedFile(MP4)
+    monkeypatch.setattr("builtins.open", lambda *args, **kwargs: file)
+    monkeypatch.setattr(
+        "pygorvid.mp4file.detect_format",
+        lambda data: (_ for _ in ()).throw(RuntimeError("probe failed")),
+    )
+
+    with pytest.raises(RuntimeError, match="probe failed"):
+        Mp4File().open("a.mp4")
+
+    assert file.closed
+
+
 def test_vidfile_uses_mp4file(tmp_path):
     p = tmp_path / "a.mp4"
     p.write_bytes(MP4)

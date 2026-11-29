@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -x
 
-max_size=$((16*1024*1024))
+#max_size=$((16*1024*1024))
+max_size=$((32*1024*1024))
 echo max_size is $max_size
 
 process_file()
@@ -13,7 +14,7 @@ process_file()
     d=$(sum e0? | sed -e 's/.$//' | uniq | wc -l)
     if [ "${d}" -ne "1" ];then
         echo hashes do not match "${f}"
-        exit 1
+        touch "${f}.failed"
     fi
     for l in c r g p
     do

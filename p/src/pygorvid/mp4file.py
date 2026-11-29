@@ -32,7 +32,12 @@ class Mp4File:
         except OSError as e:
             self._error = str(e)
             return False
-        if detect_format(f.read(HEADER_SIZE)) != "mp4":
+        try:
+            file_format = detect_format(f.read(HEADER_SIZE))
+        except BaseException:
+            f.close()
+            raise
+        if file_format != "mp4":
             f.close()
             self._error = f"{name}: not an mp4 file"
             return False

@@ -1,3 +1,7 @@
+import io
+
+import pytest
+
 from pygorvid import VidFile, construct, openfile
 
 
@@ -22,6 +26,20 @@ def test_open_unrecognized(tmp_path):
     v = VidFile()
     assert not v.open(str(p))
     assert not v.isopen() and v.errorinfo()[0] != ""
+
+
+def test_open_closes_file_when_probe_fails(monkeypatch):
+    file = io.BytesIO(b"\x1a\x45\xdf\xa3rest")
+    monkeypatch.setattr("builtins.open", lambda *args, **kwargs: file)
+    monkeypatch.setattr(
+        "pygorvid.vidfile.detect_format",
+        lambda data: (_ for _ in ()).throw(RuntimeError("probe failed")),
+    )
+
+    with pytest.raises(RuntimeError, match="probe failed"):
+        VidFile().open("a.mkv")
+
+    assert file.closed
 
 
 def test_construct(tmp_path):

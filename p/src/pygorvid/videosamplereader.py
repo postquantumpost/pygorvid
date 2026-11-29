@@ -60,7 +60,7 @@ class VideoSampleReader:
             self._file = self.path.open("rb")
             self._closed = False
             self._read_file()
-        except Exception:
+        except BaseException:
             self.close()
             raise
 
