@@ -178,7 +178,10 @@ pub fn detect_format(h: &[u8]) -> &'static str {
 
 /// Reads the header of the file at `path` and detects its container.
 pub fn probe_file<P: AsRef<Path>>(path: P) -> io::Result<&'static str> {
-    probe_file_handle(&mut File::open(path)?)
+    let mut file = File::open(path)?;
+    let format = probe_file_handle(&mut file)?;
+    drop(file);
+    Ok(format)
 }
 
 pub(crate) fn probe_file_handle(f: &mut File) -> io::Result<&'static str> {

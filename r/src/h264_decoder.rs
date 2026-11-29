@@ -1423,6 +1423,7 @@ impl H264Decoder {
                     invalid_checkpoint(&format!("checkpoint encode failed: {error}"))
                 })?;
             file.sync_all()?;
+            drop(file);
             fs::rename(&temporary, target)?;
             Ok(())
         })();
@@ -1433,15 +1434,17 @@ impl H264Decoder {
     }
 
     pub fn load_checkpoint<P: AsRef<Path>>(&mut self, path: P) -> io::Result<()> {
-        let file = File::open(path)?;
+        let mut file = File::open(path)?;
         if file.metadata()?.len() > MAX_CHECKPOINT_BYTES {
             return Err(invalid_checkpoint("checkpoint file exceeds the size limit"));
         }
-        let state: DecoderCheckpoint = bincode::DefaultOptions::new()
+        let decoded = bincode::DefaultOptions::new()
             .with_fixint_encoding()
             .with_limit(MAX_CHECKPOINT_BYTES)
             .reject_trailing_bytes()
-            .deserialize_from(file)
+            .deserialize_from(&mut file);
+        drop(file);
+        let state: DecoderCheckpoint = decoded
             .map_err(|error| invalid_checkpoint(&format!("checkpoint decode failed: {error}")))?;
         if state.magic != *CHECKPOINT_MAGIC {
             return Err(invalid_checkpoint("invalid checkpoint file format"));

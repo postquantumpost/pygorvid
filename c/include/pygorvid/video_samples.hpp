@@ -49,6 +49,7 @@ public:
     VideoSampleReader() = default;
     VideoSampleReader(const VideoSampleReader&) = delete;
     VideoSampleReader& operator=(const VideoSampleReader&) = delete;
+    ~VideoSampleReader();
 
     bool open(const std::string& path);
     void close() noexcept;

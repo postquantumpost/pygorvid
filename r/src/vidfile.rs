@@ -61,8 +61,8 @@ impl VidFile {
     }
 
     pub fn close(&mut self) {
-        self.file = None;
-        self.mp4 = None;
+        drop(self.file.take());
+        drop(self.mp4.take());
         self.format = "";
     }
 

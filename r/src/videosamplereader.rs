@@ -371,7 +371,7 @@ impl VideoSampleReader {
     }
 
     pub fn close(&mut self) {
-        self.file = None;
+        drop(self.file.take());
     }
 }
 

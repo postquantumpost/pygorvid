@@ -580,7 +580,9 @@ std::string probe_file(const std::string& path) {
     std::vector<std::uint8_t> header(kHeaderSize);
     file.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size()));
     header.resize(static_cast<std::size_t>(file.gcount()));
-    return detect_format(header);
+    const auto format = detect_format(header);
+    file.close();
+    return format;
 }
 
 bool Mp4File::open(const std::string& path) {
@@ -651,11 +653,16 @@ BasicInfo Mp4File::get_basic_info() {
                 info.audiostreams.push_back(audio_stream_info(file, *track));
             }
         }
+        file.close();
         return info;
     } catch (const std::exception& error) {
         error_ = error.what();
         return {};
     }
+}
+
+VideoSampleReader::~VideoSampleReader() {
+    close();
 }
 
 bool VideoSampleReader::open(const std::string& path) {

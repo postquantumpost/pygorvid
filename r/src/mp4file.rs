@@ -47,7 +47,7 @@ impl Mp4File {
     }
 
     pub fn close(&mut self) {
-        self.file = None;
+        drop(self.file.take());
     }
 
     pub fn isopen(&self) -> bool {
