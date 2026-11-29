@@ -92,6 +92,7 @@ class _ReadAheadPriority:
 class _SharedFrameMetadata:
     index: int
     shared_name: str
+    shared_offset: int
     width: int
     height: int
     y_stride: int
@@ -124,10 +125,12 @@ class _SharedFrameBufferPool:
         if frame_bytes <= 0:
             raise ValueError("shared frame buffer size must be positive")
         self.frame_bytes = frame_bytes
+        self._owner_pid = os.getpid()
         self._buffers: dict[str, shared_memory.SharedMemory] = {}
+        self._capacities: dict[str, int] = {}
         self._available: list[str] = []
-        self._leased: set[str] = set()
-        self._views: dict[str, tuple[memoryview, ...]] = {}
+        self._leased: dict[str, int] = {}
+        self._views: dict[tuple[str, int], tuple[memoryview, ...]] = {}
 
     @property
     def allocated_count(self) -> int:
@@ -137,11 +140,12 @@ class _SharedFrameBufferPool:
     def available_count(self) -> int:
         return len(self._available)
 
-    def _allocate(self) -> str:
+    def _allocate(self, count: int) -> str:
         buffer = shared_memory.SharedMemory(
-            create=True, size=self.frame_bytes
+            create=True, size=self.frame_bytes * count
         )
         self._buffers[buffer.name] = buffer
+        self._capacities[buffer.name] = count
         self._available.append(buffer.name)
         return buffer.name
 
@@ -150,6 +154,7 @@ class _SharedFrameBufferPool:
         while self._available:
             name = self._available.pop()
             buffer = self._buffers.pop(name)
+            self._capacities.pop(name)
             buffer.close()
             buffer.unlink()
             removed += 1
@@ -160,37 +165,43 @@ class _SharedFrameBufferPool:
             raise ValueError("shared frame reservation count is invalid")
         if count == 0:
             return ()
-        names = [
-            self._available.pop()
-            for _ in range(min(count, len(self._available)))
-        ]
-        self._leased.update(names)
-        while len(names) < count:
-            if self._available:
-                names.append(self._available.pop())
-                self._leased.add(names[-1])
-                continue
-            try:
-                allocated = self._allocate()
-                self._available.remove(allocated)
-                names.append(allocated)
-                self._leased.add(allocated)
-            except (MemoryError, OSError):
-                self._trim_unused()
-                self.release_many(names)
-                raise
+        reusable = next(
+            (
+                name
+                for name in self._available
+                if self._capacities[name] >= count
+            ),
+            None,
+        )
+        try:
+            if reusable is None:
+                reusable = self._allocate(count)
+            self._available.remove(reusable)
+            self._leased[reusable] = count
+        except (MemoryError, OSError):
+            self._trim_unused()
+            raise
         available_memory = _available_memory_bytes()
         if available_memory is not None and available_memory < self.frame_bytes:
             self._trim_unused()
-        return tuple(names)
+        return (reusable,) * count
 
-    def release(self, name: str) -> None:
+    def release(self, name: str, offset: Optional[int] = None) -> None:
         if name not in self._leased:
             return
-        self._leased.remove(name)
-        for view in self._views.pop(name, ()):
+        if offset is None:
+            matching = [key for key in self._views if key[0] == name]
+            view_key = matching[0] if matching else None
+        else:
+            view_key = (name, offset)
+        for view in self._views.pop(view_key, ()) if view_key is not None else ():
             view.release()
-        self._available.append(name)
+        remaining = self._leased[name] - 1
+        if remaining:
+            self._leased[name] = remaining
+        else:
+            del self._leased[name]
+            self._available.append(name)
         available_memory = _available_memory_bytes()
         if (
             available_memory is not None
@@ -208,14 +219,24 @@ class _SharedFrameBufferPool:
         buffer = self._buffers[metadata.shared_name]
         if metadata.shared_name not in self._leased:
             raise DecoderError("shared frame buffer is not reserved")
+        offset = metadata.shared_offset
+        if offset < 0 or offset % self.frame_bytes:
+            raise DecoderError("shared frame buffer offset is invalid")
         y_end = metadata.y_length
         u_end = y_end + metadata.u_length
         v_end = u_end + metadata.v_length
         if v_end > self.frame_bytes:
             raise DecoderError("shared frame buffer layout exceeds its capacity")
+        if offset // self.frame_bytes >= self._capacities[metadata.shared_name]:
+            raise DecoderError("shared frame buffer offset exceeds its capacity")
         view = memoryview(buffer.buf)
-        planes = (view[:y_end], view[y_end:u_end], view[u_end:v_end])
-        self._views[metadata.shared_name] = planes
+        frame_view = view[offset:offset + v_end]
+        planes = (
+            frame_view[:y_end],
+            frame_view[y_end:u_end],
+            frame_view[u_end:v_end],
+        )
+        self._views[(metadata.shared_name, offset)] = (*planes, view)
         return Yuv420Frame(
             metadata.width,
             metadata.height,
@@ -232,14 +253,16 @@ class _SharedFrameBufferPool:
         self._views.clear()
         buffers = tuple(self._buffers.values())
         self._buffers.clear()
+        self._capacities.clear()
         self._available.clear()
         self._leased.clear()
         for buffer in buffers:
             buffer.close()
-            try:
-                buffer.unlink()
-            except FileNotFoundError:
-                pass
+            if os.getpid() == self._owner_pid:
+                try:
+                    buffer.unlink()
+                except FileNotFoundError:
+                    pass
 
     def __del__(self):
         try:
@@ -249,7 +272,7 @@ class _SharedFrameBufferPool:
 
 
 def _pack_frame_into_shared_memory(
-    name: str, index: int, frame: Yuv420Frame
+    name: str, offset: int, index: int, frame: Yuv420Frame
 ) -> _SharedFrameMetadata:
     y = frame.luma_plane_bytes()
     u = frame.u_plane_bytes()
@@ -257,19 +280,20 @@ def _pack_frame_into_shared_memory(
     buffer = shared_memory.SharedMemory(name=name)
     try:
         packed_length = len(y) + len(u) + len(v)
-        if packed_length > buffer.size:
+        if offset < 0 or packed_length > buffer.size - offset:
             raise DecoderError(
                 f"presentation frame {index}: decoded frame exceeds "
                 "its shared memory buffer"
             )
         y_end = len(y)
         u_end = y_end + len(u)
-        buffer.buf[:y_end] = y
-        buffer.buf[y_end:u_end] = u
-        buffer.buf[u_end:packed_length] = v
+        buffer.buf[offset:offset + y_end] = y
+        buffer.buf[offset + y_end:offset + u_end] = u
+        buffer.buf[offset + u_end:offset + packed_length] = v
         return _SharedFrameMetadata(
             index=index,
             shared_name=name,
+            shared_offset=offset,
             width=frame.width,
             height=frame.height,
             y_stride=frame.width,
@@ -291,6 +315,7 @@ def _decode_closed_gop(
     priority_connection,
     result_queue,
     buffer_names: Sequence[str],
+    buffer_offsets: Sequence[int],
 ) -> None:
     try:
         priority_control = _ReadAheadPriority(priority_connection, priority)
@@ -303,17 +328,20 @@ def _decode_closed_gop(
                 decode_yield_callback=priority_control.yield_for_priority,
             )
             decoder.frame_cache_size = 1
-            if len(presentation_indices) != len(buffer_names):
+            if (
+                len(presentation_indices) != len(buffer_names)
+                or len(presentation_indices) != len(buffer_offsets)
+            ):
                 raise DecoderError(
                     "closed GOP shared frame reservation count does not match"
                 )
             result_queue.put(("ready",))
-            for index, buffer_name in zip(
-                presentation_indices, buffer_names
+            for index, buffer_name, buffer_offset in zip(
+                presentation_indices, buffer_names, buffer_offsets
             ):
                 frame = decoder.decode_frame(index)
                 metadata = _pack_frame_into_shared_memory(
-                    buffer_name, index, frame
+                    buffer_name, buffer_offset, index, frame
                 )
                 result_queue.put(("frame", metadata))
                 decoder.discard_cached_frame(index)
@@ -939,6 +967,10 @@ class H264Decoder:
                         priority_child,
                         result_queue,
                         buffer_names,
+                        tuple(
+                            position * frame_bytes
+                            for position in range(len(buffer_names))
+                        ),
                     ),
                 )
                 process.start()
@@ -1114,7 +1146,10 @@ class H264Decoder:
                                 try:
                                     yield index, frame
                                 finally:
-                                    frame_pool.release(metadata.shared_name)
+                                    frame_pool.release(
+                                        metadata.shared_name,
+                                        metadata.shared_offset,
+                                    )
                             try:
                                 next(metadata_iterator)
                             except StopIteration:

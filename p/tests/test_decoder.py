@@ -88,12 +88,13 @@ def test_shared_frame_pool_reuses_and_trims_idle_buffers(monkeypatch):
     pool = _SharedFrameBufferPool(64)
     try:
         reserved = pool.reserve(3)
-        assert pool.allocated_count == 3
+        assert reserved == (reserved[0],) * 3
+        assert pool.allocated_count == 1
         pool.release_many(reserved)
-        assert pool.available_count == 3
+        assert pool.available_count == 1
         second_reservation = pool.reserve(2)
         assert set(second_reservation) <= set(reserved)
-        assert pool.allocated_count == 3
+        assert pool.allocated_count == 1
 
         monkeypatch.setattr(
             "pygorvid.h264_decoder._available_memory_bytes",
@@ -110,7 +111,9 @@ def test_shared_frame_pool_reuses_and_trims_idle_buffers(monkeypatch):
 
 
 def test_readahead_metadata_is_available_before_worker_completion():
-    metadata = _SharedFrameMetadata(0, "frame", 1, 1, 1, 1, 1, 1, 1, 1)
+    metadata = _SharedFrameMetadata(
+        0, "frame", 0, 1, 1, 1, 1, 1, 1, 1, 1
+    )
 
     class Queue:
         def __init__(self):
